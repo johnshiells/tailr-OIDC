@@ -32,6 +32,7 @@ async fn spawn_app_with_token(mcp: McpConfig, log_dir: PathBuf, global_token: &s
         global_token.to_string(),
         LimitsConfig::default(),
         mcp,
+        tailr_core::config::OidcConfig::default(),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -43,10 +44,10 @@ async fn spawn_app_with_token(mcp: McpConfig, log_dir: PathBuf, global_token: &s
 
 /// 带 Authorization 默认头的 reqwest 客户端（rmcp 0.5.0 的 worker 不传
 /// auth_header，用 default_headers 让每个请求都带上 token）。
-fn authed_http(token: Option<&str>) -> reqwest::Client {
-    let mut builder = reqwest::Client::builder();
+fn authed_http(token: Option<&str>) -> reqwest13::Client {
+    let mut builder = reqwest13::Client::builder();
     if let Some(t) = token {
-        let mut headers = reqwest::header::HeaderMap::new();
+        let mut headers = reqwest13::header::HeaderMap::new();
         headers.insert(
             "Authorization",
             format!("Bearer {t}").parse().unwrap(),
@@ -214,7 +215,7 @@ async fn unauthenticated_client_is_rejected_until_token_given() {
 
     // REST：全局 token 锁着（无凭证 401）
     let base = url.trim_end_matches("/mcp");
-    let status = reqwest::Client::new()
+    let status = reqwest13::Client::new()
         .get(format!("{base}/api/health"))
         .send()
         .await

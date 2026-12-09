@@ -696,6 +696,16 @@ mark.kw-mark-5 { --kw-cur: var(--kw-5); }
   background: var(--bg-3);
 }
 
+.oidc-user {
+  font-size: 12px;
+  color: var(--text-2);
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 /* Divider — height varies by the bar it sits in */
 .filter-sep {
   width: 1px;

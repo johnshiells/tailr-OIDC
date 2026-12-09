@@ -13,7 +13,8 @@
     "openFiles": "Open files",
     "openSettings": "Open settings",
     "copied": "Copied",
-    "shareLink": "Copy share link"
+    "shareLink": "Copy share link",
+    "signOut": "Sign out"
   },
   "settings": {
     "title": "Settings",

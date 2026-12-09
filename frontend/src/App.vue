@@ -21,7 +21,7 @@ import { useToast } from './composables/useToast'
 import { useUpdateNotifier } from './composables/useUpdateNotifier'
 import { checkUpgrade } from './services/api'
 import { filterEntries } from './utils/filter'
-import { PanelLeft, Settings as SettingsIcon, Play, Pause, Share2, Check } from 'lucide-vue-next'
+import { PanelLeft, Settings as SettingsIcon, Play, Pause, Share2, Check, LogOut } from 'lucide-vue-next'
 
 const { t } = useI18n()
 const { info: toastInfo } = useToast()
@@ -107,7 +107,7 @@ watch(sidebarWidth, (w) => {
 
 const refreshKey = ref(0)
 
-const { token, showTokenDialog } = useAuth()
+const { token, showTokenDialog, oidcEnabled, oidcUser, ensureOidcSession, logout } = useAuth()
 const { recordOpen } = useRecentFiles()
 
 // v0.8: URL state restore (share link). Consumed once on load.
@@ -362,7 +362,11 @@ function handleAutoScrollChange(enabled: boolean): void {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
+  // OIDC: bounce to /auth/login before loading logs if needed.
+  const ok = await ensureOidcSession()
+  if (!ok) return
+
   if (settings.darkTheme) {
     document.documentElement.classList.add('dark')
     delete document.documentElement.dataset.theme
@@ -543,6 +547,17 @@ function handleSettingsUpdate(s: Settings): void {
       >
         <Check v-if="linkCopied" :size="16" :stroke-width="2.5" />
         <Share2 v-else :size="16" :stroke-width="2" />
+      </button>
+      <span v-if="oidcEnabled && oidcUser" class="oidc-user" :title="oidcUser.email || oidcUser.username">
+        {{ oidcUser.username }}
+      </span>
+      <button
+        v-if="oidcEnabled"
+        class="icon-btn"
+        @click="logout"
+        :title="t('app.signOut')"
+      >
+        <LogOut :size="14" :stroke-width="2" />
       </button>
       <button class="settings-btn" @click="() => openSettings()" :title="t('app.openSettings')">
         <SettingsIcon :size="16" :stroke-width="2" />

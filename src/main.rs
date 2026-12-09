@@ -223,6 +223,10 @@ fn run_server(args: ServeArgs) {
         eprintln!("Configuration error: {}", e);
         std::process::exit(1);
     }
+    if let Err(e) = cfg.oidc.validate() {
+        eprintln!("Configuration error: {}", e);
+        std::process::exit(1);
+    }
 
     // Handle daemon mode BEFORE tokio runtime starts
     // daemonize() forks the process, which is incompatible with an async runtime
@@ -312,6 +316,7 @@ async fn run_serve(cfg: config::Config, config_path: PathBuf) {
             cfg.token.clone(),
             cfg.limits.clone(),
             cfg.mcp.clone(),
+            cfg.oidc.clone(),
         )
         // Enable ConnectInfo<SocketAddr> in request extensions. Required by
         // tower_governor's PeerIpKeyExtractor to obtain the TCP peer IP for

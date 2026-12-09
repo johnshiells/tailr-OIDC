@@ -55,6 +55,13 @@ rmcp = { version = "3.1", features = [
 # URL into editor.swagger.io to render). utoipa core has no axum dependency
 # (only derive macros are used here); version is independent of the axum line.
 utoipa = "5"
+# OIDC: token/userinfo HTTP + PKCE + signed session cookie + JWKS ID-token verify.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+base64 = "0.22"
+sha2 = "0.10"
+hmac = "0.12"
+rand = "0.8"
+jsonwebtoken = "9"
 
 [dev-dependencies]
 tempfile = "3"
@@ -69,4 +76,5 @@ rmcp = { version = "3.1", features = [
     "client",
     "transport-streamable-http-client-reqwest",
 ] }
-reqwest = { version = "0.13", default-features = false }
+# Renamed so lib unit tests don't collide with the 0.12 reqwest used by OIDC.
+reqwest13 = { package = "reqwest", version = "0.13", default-features = false }

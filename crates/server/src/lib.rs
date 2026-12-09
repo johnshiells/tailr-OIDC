@@ -1,6 +1,7 @@
 pub mod api;
 pub(crate) mod error;
 pub mod mcp;
+pub mod oidc;
 pub mod openapi;
 pub mod runtime;
 pub mod static_files;
@@ -9,11 +10,12 @@ pub mod ws;
 
 use arc_swap::ArcSwap;
 use axum::extract::{Request, State};
-use axum::http::{header, Method};
+use axum::http::{header, HeaderMap, Method};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::Router;
 use dashmap::DashMap;
+use tailr_core::config::OidcConfig;
 use tailr_core::limits::LimitsConfig;
 use tailr_protocol::{LogLevelConfig, LogTimezone};
 use tailr_search_engine::LevelDetector;
@@ -47,6 +49,8 @@ pub struct AppState {
     pub level_detector: Arc<ArcSwap<LevelDetector>>,
     pub config_path: PathBuf,
     pub token: String,
+    /// OpenID Connect IdP. None when disabled.
+    pub oidc: Option<Arc<oidc::OidcState>>,
     /// `[mcp] enabled`（/mcp 是否挂载）。
     pub mcp_enabled: bool,
     pub allowed_dirs: Vec<PathBuf>,
@@ -81,42 +85,71 @@ fn ct_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
+fn bearer_token_ok(state: &AppState, headers: &HeaderMap, path: &str, query: Option<&str>) -> bool {
+    if state.token.is_empty() {
+        return false;
+    }
+    let auth = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if ct_eq(auth, &format!("Bearer {}", state.token)) {
+        return true;
+    }
+    // WebSocket: browsers can't set custom headers, allow token via query param.
+    if path == "/ws" {
+        if let Some(query) = query {
+            for pair in query.split('&') {
+                if let Some(t) = pair.strip_prefix("token=") {
+                    let decoded = percent_encoding::percent_decode_str(t).decode_utf8_lossy();
+                    if ct_eq(&decoded, &state.token) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn wants_html(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.contains("text/html"))
+        .unwrap_or(false)
+}
+
 async fn auth_middleware(
     State(state): State<Arc<AppState>>,
     request: Request,
     next: Next,
 ) -> Response {
+    let path = request.uri().path().to_string();
+    let query = request.uri().query().map(|s| s.to_string());
+    let headers = request.headers().clone();
 
+    // OIDC mode: require signed session cookie (or optional machine Bearer token).
+    if let Some(oidc) = &state.oidc {
+        if oidc::session_from_headers(&headers, &oidc.config).is_some() {
+            return next.run(request).await;
+        }
+        if bearer_token_ok(&state, &headers, &path, query.as_deref()) {
+            return next.run(request).await;
+        }
+        if wants_html(&headers) && path != "/ws" {
+            return Redirect::temporary("/auth/login").into_response();
+        }
+        return error::ApiError::new(tailr_core::error::ErrorCode::Unauthorized).into_response();
+    }
+
+    // Legacy shared-token mode (empty token = open).
     if state.token.is_empty() {
         return next.run(request).await;
     }
 
-    let auth = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-
-    if ct_eq(auth, &format!("Bearer {}", state.token)) {
+    if bearer_token_ok(&state, &headers, &path, query.as_deref()) {
         return next.run(request).await;
-    }
-
-    // WebSocket: browsers can't set custom headers, allow token via query param.
-    // The frontend `encodeURIComponent`s the token (websocket.ts), so we must
-    // percent-decode before comparing — otherwise tokens containing +, %,
-    // spaces, or non-ASCII never match.
-    if request.uri().path() == "/ws" {
-        if let Some(query) = request.uri().query() {
-            for pair in query.split('&') {
-                if let Some(t) = pair.strip_prefix("token=") {
-                    let decoded = percent_encoding::percent_decode_str(t)
-                        .decode_utf8_lossy();
-                    if ct_eq(&decoded, &state.token) {
-                        return next.run(request).await;
-                    }
-                }
-            }
-        }
     }
 
     error::ApiError::new(tailr_core::error::ErrorCode::Unauthorized).into_response()
@@ -130,6 +163,7 @@ pub fn app(
     token: String,
     limits: LimitsConfig,
     mcp: tailr_core::config::McpConfig,
+    oidc_cfg: OidcConfig,
 ) -> Router {
     let level_detector = LevelDetector::from_config(&level_config);
     let level_detector_arc = Arc::new(ArcSwap::from_pointee(level_detector));
@@ -193,6 +227,18 @@ pub fn app(
         .unwrap_or_else(runtime::RuntimeSampler::host_name);
 
 
+    let oidc = if oidc_cfg.enabled {
+        tracing::info!(
+            issuer = %oidc_cfg.issuer,
+            client_id = %oidc_cfg.client_id,
+            redirect_uri = %oidc_cfg.redirect_uri,
+            "OIDC auth enabled"
+        );
+        Some(Arc::new(oidc::OidcState::new(oidc_cfg)))
+    } else {
+        None
+    };
+
     let state = Arc::new(AppState {
         watcher: Arc::new(Mutex::new(watcher)),
         line_indices: DashMap::new(),
@@ -206,6 +252,7 @@ pub fn app(
         level_detector: level_detector_arc,
         config_path,
         token,
+        oidc: oidc.clone(),
         mcp_enabled: mcp.enabled,
         allowed_dirs,
         log_timezone: log_timezone_arc,
@@ -280,7 +327,7 @@ pub fn app(
     // prevent (see mcp.rs module docs). Optionally disabled via [mcp] enabled=false.
     // MCP 新增的是「无认证也能触发多 GB 全扫」的能力（REST 默认开放是
     // 既有立场，但 REST 没有这种昂贵操作）。该组合显式告警。
-    if mcp.enabled && state.token.is_empty() {
+    if mcp.enabled && state.token.is_empty() && state.oidc.is_none() {
         tracing::warn!(
             "MCP endpoint is enabled with NO auth token — anyone who can \
              reach this port can read all configured logs and trigger \
@@ -301,19 +348,29 @@ pub fn app(
     };
 
     // Everything else gets the auth middleware + governor.
+    // Use `.layer` (not `.route_layer`) so the SPA `fallback` is also gated —
+    // axum route_layer does not apply to fallback handlers.
     let api_router = Router::new()
         .merge(api::routes())
         .merge(static_files::routes())
-        .route_layer(middleware::from_fn_with_state(state.clone(), auth_middleware))
+        .layer(middleware::from_fn_with_state(state.clone(), auth_middleware))
         .layer(tower_governor::GovernorLayer {
             config: std::sync::Arc::new(governor_config),
         });
+
+    // OIDC login/callback/logout + /api/auth/status are public (no auth layer).
+    let auth_router = if let Some(oidc) = oidc {
+        oidc::routes(oidc)
+    } else {
+        oidc::status_only_routes()
+    };
 
     // Compression is opt-in (default off). Only mount the layer when the user
     // explicitly enabled it — this avoids the ~10-15% overhead on gigabit LAN,
     // the primary deployment for tailr. Public/weak-network users opt in via
     // [limits] enable_compression = true.
     let router = Router::new()
+        .merge(auth_router)
         .merge(ws_router)
         .merge(status_router)
         .merge(mcp_router)

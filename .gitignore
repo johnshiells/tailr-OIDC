@@ -9,6 +9,9 @@
 .claude
 .env
 .env.*
+config.local.toml
+example-logs/
+
 .vscode/
 .idea/
 .playwright-mcp/

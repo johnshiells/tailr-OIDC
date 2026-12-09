@@ -86,6 +86,19 @@ log_timezone = "local"
 # results apart when you configure several tailr instances in one client.
 # Defaults to the system hostname.
 # host_name = "web1-prod"
+
+# OpenID Connect (optional). When enabled, browser users must sign in via
+# your IdP authorize page; Bearer token (above) remains available for
+# machine/MCP clients if set.
+# [oidc]
+# enabled = true
+# issuer = "https://auth.example.com/sso/oidc"
+# client_id = "tailr-syslog"
+# client_secret = ""
+# redirect_uri = "http://127.0.0.1:7700/auth/callback"
+# scopes = "openid profile email groups offline_access"
+# session_secret = "replace-with-long-random-string"
+# cookie_secure = false
 "#;
 
 /// Main configuration for tailr.
@@ -108,6 +121,76 @@ pub struct Config {
     pub limits: LimitsConfig,
     /// MCP server settings ([mcp] section).
     pub mcp: McpConfig,
+    /// OpenID Connect settings ([oidc] section).
+    pub oidc: OidcConfig,
+}
+
+/// OpenID Connect settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OidcConfig {
+    /// Require browser sign-in via OIDC authorization code + PKCE.
+    pub enabled: bool,
+    /// Issuer base (no trailing slash), e.g. `https://intranet…/sso/oidc`.
+    pub issuer: String,
+    /// Auth tool id (also the OIDC client_id).
+    pub client_id: String,
+    /// Optional confidential-client secret from Auth admin (shown once).
+    pub client_secret: String,
+    /// Exact redirect URI registered on the Auth tool OpenID tab.
+    pub redirect_uri: String,
+    /// Space-separated scopes (must include `openid`).
+    pub scopes: String,
+    /// HMAC key for signing the local session cookie. Generate a long random string.
+    pub session_secret: String,
+    /// Set Secure on the session cookie (use true behind HTTPS).
+    pub cookie_secure: bool,
+    /// Optional post-logout redirect registered on Auth (defaults to app origin).
+    pub post_logout_redirect_uri: String,
+}
+
+impl Default for OidcConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            issuer: String::new(),
+            client_id: String::new(),
+            client_secret: String::new(),
+            redirect_uri: String::new(),
+            scopes: "openid profile email groups offline_access".to_string(),
+            session_secret: String::new(),
+            cookie_secure: false,
+            post_logout_redirect_uri: String::new(),
+        }
+    }
+}
+
+impl OidcConfig {
+    /// Validate when enabled. Returns Ok(()) when disabled.
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.enabled {
+            return Ok(());
+        }
+        if self.issuer.trim().is_empty() {
+            return Err("oidc.issuer is required when oidc.enabled = true".into());
+        }
+        if self.client_id.trim().is_empty() {
+            return Err("oidc.client_id is required when oidc.enabled = true".into());
+        }
+        if self.redirect_uri.trim().is_empty() {
+            return Err("oidc.redirect_uri is required when oidc.enabled = true".into());
+        }
+        if self.session_secret.trim().len() < 16 {
+            return Err(
+                "oidc.session_secret must be at least 16 characters when oidc.enabled = true"
+                    .into(),
+            );
+        }
+        if !self.scopes.split_whitespace().any(|s| s == "openid") {
+            return Err("oidc.scopes must include openid".into());
+        }
+        Ok(())
+    }
 }
 
 /// MCP server settings. Additive (v1.1.0): old configs without `[mcp]` load
@@ -150,6 +233,7 @@ impl Default for Config {
             log_timezone: "local".to_string(),
             limits: LimitsConfig::default(),
             mcp: McpConfig::default(),
+            oidc: OidcConfig::default(),
         }
     }
 }
@@ -395,8 +479,33 @@ pub fn load_config(
     let env_log = std::env::var("TAILR_LOG_DIR").ok();
     let env_bind = std::env::var("TAILR_BIND").ok();
     let env_token = std::env::var("TAILR_TOKEN").ok();
+    let env_oidc_secret = std::env::var("TAILR_OIDC_CLIENT_SECRET").ok();
+    let env_oidc_session = std::env::var("TAILR_OIDC_SESSION_SECRET").ok();
+    let env_oidc_enabled = std::env::var("TAILR_OIDC_ENABLED").ok();
 
-    if env_log.is_some() || env_bind.is_some() || env_token.is_some() {
+    if env_log.is_some()
+        || env_bind.is_some()
+        || env_token.is_some()
+        || env_oidc_secret.is_some()
+        || env_oidc_session.is_some()
+        || env_oidc_enabled.is_some()
+    {
+        let oidc_env = if env_oidc_secret.is_some()
+            || env_oidc_session.is_some()
+            || env_oidc_enabled.is_some()
+        {
+            Some(OidcEnvOverrides {
+                enabled: env_oidc_enabled.and_then(|v| match v.to_lowercase().as_str() {
+                    "1" | "true" | "yes" | "on" => Some(true),
+                    "0" | "false" | "no" | "off" => Some(false),
+                    _ => None,
+                }),
+                client_secret: env_oidc_secret,
+                session_secret: env_oidc_session,
+            })
+        } else {
+            None
+        };
         let env_overrides = EnvOverrides {
             log: env_log.map(|v| {
                 v.split(',')
@@ -405,6 +514,7 @@ pub fn load_config(
             }),
             bind: env_bind,
             token: env_token,
+            oidc: oidc_env,
         };
         figment = figment.merge(Serialized::defaults(env_overrides));
     }
@@ -455,6 +565,18 @@ struct EnvOverrides {
     bind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    oidc: Option<OidcEnvOverrides>,
+}
+
+#[derive(Serialize)]
+struct OidcEnvOverrides {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_secret: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_secret: Option<String>,
 }
 
 #[cfg(test)]
