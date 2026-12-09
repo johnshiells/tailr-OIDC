@@ -317,6 +317,7 @@ async fn run_serve(cfg: config::Config, config_path: PathBuf) {
             cfg.limits.clone(),
             cfg.mcp.clone(),
             cfg.oidc.clone(),
+            cfg.collector_mode,
         )
         // Enable ConnectInfo<SocketAddr> in request extensions. Required by
         // tower_governor's PeerIpKeyExtractor to obtain the TCP peer IP for

@@ -8,6 +8,11 @@ import i18n from '../locales'
 const MAX_TABS = 10
 const INITIAL_LINES = 300
 
+/** Gzip archives are static — open via decompress, never live-tail / WS. */
+function isGzipPath(path: string): boolean {
+  return path.toLowerCase().endsWith('.gz')
+}
+
 /** Tab-level load error type. `null` = no error. */
 export type TabLoadError = 'rateLimited' | 'generic' | null
 
@@ -281,7 +286,12 @@ async function loadInitial(tab: TabState): Promise<void> {
     // coordinate once LineIndex::build finishes on the backend.
     tab.pendingCorrection = { count: data.entries.length, estimatedTotal: data.totalLines }
     tab.isTailMode = true
-    wsClient.subscribe(tab.path)
+    // Static archives: HTTP tail only — skip WS subscribe / LineIndex watch.
+    if (!isGzipPath(tab.path)) {
+      wsClient.subscribe(tab.path)
+    } else {
+      tab.pendingCorrection = null
+    }
     dismissRateLimitToast()
   } catch (e) {
     if (e instanceof RateLimitError) {

@@ -377,7 +377,10 @@ mark.kw-mark-5 { --kw-cur: var(--kw-5); }
 }
 
 .sidebar-header {
-  height: var(--tabbar-h);
+  /* Height is content-driven (FileBrowser may use two rows: filter + host jump).
+     Do not force --tabbar-h here — a fixed height clips/overflows onto Recent. */
+  min-height: var(--tabbar-h);
+  height: auto;
   padding: 0 var(--space-4);
   display: flex;
   align-items: center;

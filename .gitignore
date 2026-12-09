@@ -11,6 +11,7 @@
 .env.*
 config.local.toml
 example-logs/
+bp-docs/
 
 .vscode/
 .idea/

@@ -27,6 +27,10 @@ tailr can require browser sign-in via a standard OpenID Connect provider
 See `[oidc]` in `config.local.toml` (or your config file):
 
 ```toml
+# Optional: multi-host syslog collector UI (Host/IP jump + remember last host).
+# Leave false for a single host / flat log tree. See README "Collector mode".
+collector_mode = false
+
 [oidc]
 enabled = true
 issuer = "https://auth.example.com/sso/oidc"
@@ -38,6 +42,12 @@ session_secret = "replace-with-long-random-string"
 cookie_secure = false
 post_logout_redirect_uri = "http://127.0.0.1:7700/"
 ```
+
+On a central collector with many IP directories under one root (e.g. `/srv/syslog`),
+set `collector_mode = true` in the same config file (Debian deploy:
+`/etc/tailr/config.toml`) and restart the service. That only enables Host/IP
+jump and last-host restore; filtering, history/`.gz`, and sort stay available
+either way.
 
 ## 3. Expected endpoints
 

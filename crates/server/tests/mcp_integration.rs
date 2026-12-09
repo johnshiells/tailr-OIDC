@@ -33,6 +33,7 @@ async fn spawn_app_with_token(mcp: McpConfig, log_dir: PathBuf, global_token: &s
         LimitsConfig::default(),
         mcp,
         tailr_core::config::OidcConfig::default(),
+        false,
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

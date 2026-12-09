@@ -117,7 +117,7 @@
   },
   "fileBrowser": {
     "files": "文件",
-    "filterFiles": "过滤文件…",
+    "filterFiles": "过滤文件 / 主机 IP…",
     "refresh": "刷新",
     "collapse": "收起",
     "loading": "加载中…",
@@ -135,7 +135,13 @@
     "hourAgo": "小时前",
     "yesterday": "昨天",
     "daysAgo": "天前",
-    "emptyDir": "（空）"
+    "emptyDir": "（空）",
+    "historyHidden": "历史已关闭 — 已隐藏 {n} 个轮转文件",
+    "historyHiddenShort": "历史已关闭 — 轮转文件已隐藏",
+    "jumpHost": "跳转到主机",
+    "jumpHostPlaceholder": "主机 / IP…",
+    "jumpHostMissing": "未找到匹配的主机目录",
+    "compressedHint": "压缩归档（无实时跟踪）"
   },
   "selection": {
     "copy": "复制",

@@ -13,6 +13,8 @@ export interface TreeNode {
   loaded: boolean
   /** True while this directory's children are being fetched (inline spinner). */
   loading: boolean
+  /** Direct children hidden because history toggle is off (empty-state hint). */
+  hiddenHistorical?: number
 }
 
 /// Sidebar drag-resize bounds (px). Exported so App.vue clamps its persisted
@@ -29,15 +31,23 @@ import type { FileEntry } from '../services/api'
 import { useHistoricalFilter } from '../composables/useHistoricalFilter'
 import { usePathDisplay } from '../composables/usePathDisplay'
 import { useRecentFiles } from '../composables/useRecentFiles'
-import { Search, ChevronDown, RefreshCw, Eye, EyeOff, FolderTree } from 'lucide-vue-next'
+import { Search, ChevronDown, RefreshCw, Eye, EyeOff, FolderTree, Crosshair } from 'lucide-vue-next'
 import FileTreeNode from './FileTreeNode.vue'
+import { useToast } from '../composables/useToast'
+import { useAuth } from '../composables/useAuth'
 
 const { t } = useI18n()
 const { showHistorical, isHistoricalFile, toggle: toggleHistorical } = useHistoricalFilter()
 const { showFullPath, toggle: toggleFullPath } = usePathDisplay()
 const { recentFiles, remove: removeRecent } = useRecentFiles()
+const { warning: toastWarning } = useToast()
+const { collectorMode, refreshAuthStatus } = useAuth()
+
+const LAST_PATH_KEY = 'tailr-last-browser-path'
 
 const recentCollapsed = ref(recentFiles.value.length === 0)
+const jumpText = ref('')
+const jumpBusy = ref(false)
 
 function formatRelativeTime(ts: number): string {
   const diff = Date.now() - ts
@@ -84,34 +94,44 @@ const isDragging = ref(false)
 const dragStartX = ref(0)
 const dragStartWidth = ref(0)
 
-/// Recursively drop historical (logrotate) files unless the toggle is on.
+/// Recursively drop historical (logrotate / .gz) files unless the toggle is on.
 /// Must walk the whole depth so a rotated file nested several levels down is
 /// still hidden — the old single-level filter missed those.
 function applyHistoricalFilter(node: TreeNode): TreeNode | null {
-  if (!showHistorical.value && !node.isDir && isHistoricalFile(node.name)) {
-    return null
+  if (!node.isDir) {
+    if (!showHistorical.value && isHistoricalFile(node.name)) return null
+    return node
   }
-  if (!node.isDir) return node
-  const children = node.children
-    .map(applyHistoricalFilter)
-    .filter((n): n is TreeNode => n !== null)
-  return { ...node, children }
+  let hiddenHistorical = 0
+  const children: TreeNode[] = []
+  for (const c of node.children) {
+    const mapped = applyHistoricalFilter(c)
+    if (mapped) {
+      children.push(mapped)
+    } else if (!c.isDir && isHistoricalFile(c.name)) {
+      hiddenHistorical++
+    }
+  }
+  return { ...node, children, hiddenHistorical }
 }
 
 /// Recursively filter the tree by search query. A dir survives if it matches
 /// or any descendant matches; matching dirs are forced expanded.
-/// Plain queries match the name; queries containing `/` also match the path
-/// (lets users disambiguate duplicate names by parent directory).
+/// Always match against path (so typing an IP keeps the host folder and its
+/// files), not only when the query contains `/`.
 function applySearchFilter(node: TreeNode, q: string): TreeNode | null {
   const selfMatch =
     node.name.toLowerCase().includes(q) ||
-    (q.includes('/') && node.path.toLowerCase().includes(q))
+    node.path.toLowerCase().includes(q)
   if (!node.isDir) return selfMatch ? node : null
   const children = node.children
     .map((c) => applySearchFilter(c, q))
     .filter((n): n is TreeNode => n !== null)
   if (selfMatch || children.length > 0) {
-    return { ...node, children, expanded: true }
+    // Dir name/path match (e.g. host IP): keep full children so the folder
+    // isn't emptied by a query that only matches the directory.
+    const keepChildren = selfMatch ? node.children : children
+    return { ...node, children: keepChildren, expanded: true }
   }
   return null
 }
@@ -140,10 +160,18 @@ const filteredRecentFiles = computed(() => {
 })
 
 function entriesToTree(entries: FileEntry[]): TreeNode[] {
-  return entries
+  return [...entries]
     .sort((a, b) => {
       if (a.isDir !== b.isDir) return a.isDir ? -1 : 1
-      return a.name.localeCompare(b.name)
+      const aHist = isHistoricalFile(a.name)
+      const bHist = isHistoricalFile(b.name)
+      if (aHist !== bHist) return aHist ? 1 : -1
+      if (aHist && bHist) {
+        const am = a.modified || ''
+        const bm = b.modified || ''
+        if (am !== bm) return bm.localeCompare(am)
+      }
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
     })
     .map((e) => entryToNode(e))
 }
@@ -193,10 +221,10 @@ function findOriginalNode(path: string): TreeNode | null {
   return search(tree.value)
 }
 
-/// Default recursive depth for listings. The root load and each lazy dir
-/// expansion fetch 3 levels so typical log trees are visible immediately,
-/// while deeper nesting still expands on demand.
-const LIST_DEPTH = 3
+/// Flat listing depth for root and lazy expand. Large syslog trees (hundreds of
+/// host folders under one root) must not prefetch depth>1 or the API stalls /
+/// returns empty. Expand loads children on demand.
+const LIST_DEPTH = 1
 
 async function loadChildren(node: TreeNode): Promise<void> {
   if (node.loaded) return
@@ -218,6 +246,79 @@ async function toggleDir(node: TreeNode): Promise<void> {
     await loadChildren(node)
   }
   node.expanded = !node.expanded
+  if (collectorMode.value && node.expanded) {
+    rememberPath(node.path)
+  }
+}
+
+function rememberPath(path: string): void {
+  try {
+    localStorage.setItem(LAST_PATH_KEY, path)
+  } catch { /* ignore */ }
+}
+
+function loadRememberedPath(): string | null {
+  try {
+    return localStorage.getItem(LAST_PATH_KEY)
+  } catch {
+    return null
+  }
+}
+
+/** Find a directory by exact name, else unique basename match, else path contains. */
+function findHostDir(nodes: TreeNode[], query: string): TreeNode | null {
+  const q = query.trim().toLowerCase()
+  if (!q) return null
+  let exact: TreeNode | null = null
+  let nameHit: TreeNode | null = null
+  let pathHit: TreeNode | null = null
+  let nameHits = 0
+  function walk(list: TreeNode[]): void {
+    for (const n of list) {
+      if (!n.isDir) continue
+      const name = n.name.toLowerCase()
+      const path = n.path.toLowerCase()
+      if (name === q) exact = n
+      if (name.includes(q)) {
+        nameHits++
+        if (!nameHit) nameHit = n
+      }
+      if (!pathHit && path.includes(q)) pathHit = n
+      if (n.children.length) walk(n.children)
+    }
+  }
+  walk(nodes)
+  if (exact) return exact
+  if (nameHits === 1) return nameHit
+  return pathHit
+}
+
+async function jumpToHost(): Promise<void> {
+  if (!collectorMode.value) return
+  const q = jumpText.value.trim()
+  if (!q || jumpBusy.value) return
+  jumpBusy.value = true
+  try {
+    // Prefer filter box for browse; jump expands without replacing the filter.
+    const target = findHostDir(tree.value, q)
+    if (!target) {
+      toastWarning(t('fileBrowser.jumpHostMissing'))
+      return
+    }
+    await ensureVisible(target.path.endsWith('/') ? target.path : target.path + '/')
+    const original = findOriginalNode(target.path)
+    if (original) {
+      if (!original.loaded) await loadChildren(original)
+      original.expanded = true
+      rememberPath(original.path)
+    }
+    // Sync filter so the host stays visible among ~800 peers.
+    if (!filterText.value.trim()) {
+      filterText.value = q
+    }
+  } finally {
+    jumpBusy.value = false
+  }
 }
 
 /// Handle a directory toggle emitted from FileTreeNode. The emitted node may be
@@ -231,18 +332,32 @@ function onNodeToggle(node: TreeNode): void {
   }
 }
 
-function refresh(): void {
+async function refresh(): Promise<void> {
   loading.value = true
-  listFiles(undefined, LIST_DEPTH)
-    .then((entries) => {
-      tree.value = entriesToTree(entries)
-    })
-    .catch((e) => {
-      console.error('Failed to load files:', e)
-    })
-    .finally(() => {
-      loading.value = false
-    })
+  try {
+    const entries = await listFiles(undefined, LIST_DEPTH)
+    tree.value = entriesToTree(entries)
+  } catch (e) {
+    console.error('Failed to load files:', e)
+  } finally {
+    loading.value = false
+  }
+}
+
+async function restoreRememberedPath(): Promise<void> {
+  if (!collectorMode.value) return
+  const last = loadRememberedPath()
+  if (!last) return
+  try {
+    await ensureVisible(last.endsWith('/') ? last : last + '/')
+    const original = findOriginalNode(last)
+    if (original?.isDir) {
+      if (!original.loaded) await loadChildren(original)
+      original.expanded = true
+    }
+  } catch {
+    /* path may no longer exist */
+  }
 }
 
 function onDragStart(event: MouseEvent): void {
@@ -282,14 +397,15 @@ async function ensureVisible(filePath: string): Promise<void> {
 
 /** Recursively expand directories along the path to filePath. */
 async function expandToPath(nodes: TreeNode[], filePath: string): Promise<void> {
+  const normalized = filePath.replace(/\/+$/, '')
   for (const node of nodes) {
     if (!node.isDir) continue
-    // Check if target file lives inside this directory
-    if (filePath.startsWith(node.path + '/')) {
+    if (node.path === normalized || filePath.startsWith(node.path + '/')) {
       if (!node.loaded) await loadChildren(node)
       if (!node.expanded) node.expanded = true
-      // Recurse into children to find deeper directories
-      await expandToPath(node.children, filePath)
+      if (node.path !== normalized) {
+        await expandToPath(node.children, filePath)
+      }
       return
     }
   }
@@ -297,8 +413,11 @@ async function expandToPath(nodes: TreeNode[], filePath: string): Promise<void> 
 
 defineExpose({ ensureVisible })
 
-onMounted(() => {
-  refresh()
+onMounted(async () => {
+  // Ensure collector_mode is known before restore/jump (status is public).
+  await refreshAuthStatus()
+  await refresh()
+  await restoreRememberedPath()
 })
 </script>
 
@@ -314,6 +433,18 @@ onMounted(() => {
           class="filter-input"
         />
         <button v-if="filterText" class="filter-clear" @click="filterText = ''">✕</button>
+      </div>
+      <div v-if="collectorMode" class="jump-wrap" :title="t('fileBrowser.jumpHost')">
+        <input
+          v-model="jumpText"
+          type="text"
+          :placeholder="t('fileBrowser.jumpHostPlaceholder')"
+          class="jump-input"
+          @keydown.enter.prevent="jumpToHost"
+        />
+        <button class="jump-btn" :disabled="jumpBusy" @click="jumpToHost" :title="t('fileBrowser.jumpHost')">
+          <Crosshair :size="14" :stroke-width="2" />
+        </button>
       </div>
     </div>
     <div class="nav-scroll">
@@ -403,17 +534,78 @@ onMounted(() => {
 }
 
 .sidebar-header {
-  height: var(--tabbar-h);
-  padding: 0 8px;
+  /* Global style.css sets height: var(--tabbar-h); two rows must override or the
+     Host/IP field overflows onto Recent and steals clicks (toggles collapse). */
+  height: auto;
+  min-height: var(--tabbar-h);
+  padding: 6px 8px;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 6px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+  position: relative;
+  z-index: 2;
+  background: var(--bg-2);
+  box-sizing: border-box;
+}
+
+.jump-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 1;
+}
+
+.jump-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--text);
+  padding: 0 8px;
+  outline: none;
+}
+
+.jump-input:focus {
+  border-color: var(--accent, var(--border-2));
+}
+
+.jump-btn {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.jump-btn:hover:not(:disabled) {
+  background: var(--bg-3);
+  color: var(--text);
+}
+
+.jump-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .filter-wrap {
-  flex: 1;
+  flex: 0 0 auto;
+  width: 100%;
   min-width: 0;
   position: relative;
   display: flex;

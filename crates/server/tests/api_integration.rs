@@ -538,6 +538,7 @@ fn real_app(token: &str) -> axum::Router {
         LimitsConfig::default(),
         tailr_core::config::McpConfig::default(),
         tailr_core::config::OidcConfig::default(),
+        false,
     )
 }
 

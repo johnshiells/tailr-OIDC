@@ -145,6 +145,8 @@ export interface HealthData {
   upgradeInProgress: boolean
   /** True when the /mcp endpoint is mounted ([mcp] enabled, default true). */
   mcpEnabled?: boolean
+  /** Multi-host syslog collector UI (Host/IP jump). */
+  collectorMode?: boolean
 }
 
 export async function healthCheck(): Promise<HealthData> {

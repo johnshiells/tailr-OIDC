@@ -19,6 +19,7 @@
   <a href="#quickstart">Quick Start</a> •
   <a href="#features">Features</a> •
   <a href="#openid-connect-oidc">OIDC</a> •
+  <a href="#collector-mode">Collector mode</a> •
   <a href="#mcp-for-ai-agents">MCP</a> •
   <a href="#installation">Installation</a> •
   <a href="#debian-13--nginx--ssl">Debian / nginx</a> •
@@ -46,6 +47,7 @@ Upstream live demo (original project): [tailr.flolib.com](https://tailr.flolib.c
 
 - **Real-time tail** — WebSocket-based live log streaming
 - **OpenID Connect (this fork)** — Browser SSO via your IdP; see [OIDC](#openid-connect-oidc)
+- **Collector mode (this fork)** — Optional UI for multi-host syslog trees; see [Collector mode](#collector-mode)
 - **MCP server for AI agents** — Built-in `/mcp` endpoint; see [docs/mcp.md](docs/mcp.md)
 - **Multi-keyword filter** — AND logic, case-insensitive
 - **Memory-mapped line index** — Large files open quickly via mmap
@@ -54,7 +56,7 @@ Upstream live demo (original project): [tailr.flolib.com](https://tailr.flolib.c
 - **Share links** — URL encodes file + filters
 - **Configurable log levels** — 7 presets including syslog
 - **Single binary** — Vue SPA embedded; no separate frontend deploy
-- **Log rotation aware** — Survives logrotate / inode changes
+- **Log rotation aware** — Survives logrotate / inode changes; `.gz` open via decompress when history is shown
 - **Token authentication** — Optional Bearer token (config / env / UI)
 - **Path validation** — Requests confined to configured log roots
 - **Resource limits** — WS cap + per-IP REST rate limit
@@ -110,6 +112,24 @@ post_logout_redirect_uri = "https://logs.example.com/"
 
 Full IdP checklist: **[AUTH-OIDC-SETUP.md](AUTH-OIDC-SETUP.md)**  
 Debian 13 + nginx + wildcard TLS: **[Deb13_nginx.MD](Deb13_nginx.MD)**
+
+## Collector mode
+
+Top-level config flag for a **central multi-host syslog collector** (many host/IP folders under one log root, e.g. `/srv/syslog/<IP>/…`). Default is `false` (single-host / flat log installs).
+
+```toml
+# /etc/tailr/config.toml (or ~/.tailr/config.toml)
+collector_mode = true
+```
+
+| Setting | Effect |
+|---------|--------|
+| `collector_mode = true` | Sidebar **Host / IP** jump box; remembers last expanded host folder in the browser |
+| `collector_mode = false` (default) | Those UI bits hidden |
+
+Always on (not gated): path-aware file filter, history eye for `.N`/`.gz`, mtime under rotations, current-first listing, `.gz` decompress open (no live tail).
+
+Exposed to the UI via `/api/auth/status` (`collector_mode`) and `/api/health` (`collectorMode`). Restart `tailr` after changing the config.
 
 ## MCP for AI Agents
 
@@ -187,6 +207,7 @@ Default: `~/.tailr/config.toml`
 log = ["/var/log"]
 bind = "0.0.0.0:7700"
 token = ""
+# collector_mode = false   # true = Host/IP jump for multi-host syslog trees
 
 # [oidc]  — see above / AUTH-OIDC-SETUP.md
 

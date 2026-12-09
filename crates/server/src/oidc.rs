@@ -35,6 +35,8 @@ const JWKS_CACHE_TTL: Duration = Duration::from_secs(3600);
 #[derive(Clone)]
 pub struct OidcState {
     pub config: OidcConfig,
+    /// From top-level config `collector_mode` (exposed on /api/auth/status).
+    pub collector_mode: bool,
     /// state → pending PKCE (code_verifier) with creation time.
     pending: Arc<DashMap<String, PendingAuth>>,
     http: reqwest::Client,
@@ -110,6 +112,8 @@ struct AuthStatus {
     user: Option<StatusUser>,
     login_url: String,
     logout_url: String,
+    /// Multi-host syslog collector UI (Host/IP jump).
+    collector_mode: bool,
 }
 
 #[derive(Serialize)]
@@ -121,9 +125,10 @@ struct StatusUser {
 }
 
 impl OidcState {
-    pub fn new(config: OidcConfig) -> Self {
+    pub fn new(config: OidcConfig, collector_mode: bool) -> Self {
         Self {
             config,
+            collector_mode,
             pending: Arc::new(DashMap::new()),
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(20))
@@ -256,18 +261,20 @@ pub fn routes(oidc: Arc<OidcState>) -> Router {
 }
 
 /// Routes used when OIDC is disabled — status still answers so the UI can probe.
-pub fn status_only_routes() -> Router {
-    Router::new().route("/api/auth/status", get(status_disabled))
-}
-
-async fn status_disabled() -> Json<AuthStatus> {
-    Json(AuthStatus {
-        oidc: false,
-        authenticated: true,
-        user: None,
-        login_url: "/auth/login".into(),
-        logout_url: "/auth/logout".into(),
-    })
+pub fn status_only_routes(collector_mode: bool) -> Router {
+    Router::new().route(
+        "/api/auth/status",
+        get(move || async move {
+            Json(AuthStatus {
+                oidc: false,
+                authenticated: true,
+                user: None,
+                login_url: "/auth/login".into(),
+                logout_url: "/auth/logout".into(),
+                collector_mode,
+            })
+        }),
+    )
 }
 
 async fn status(
@@ -286,6 +293,7 @@ async fn status(
         }),
         login_url: "/auth/login".into(),
         logout_url: "/auth/logout".into(),
+        collector_mode: oidc.collector_mode,
     })
 }
 

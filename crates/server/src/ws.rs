@@ -227,6 +227,22 @@ async fn handle_subscribe(
         }
     };
 
+    // Gzip archives are static snapshots — no live append / mmap LineIndex.
+    if path_buf
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("gz"))
+        .unwrap_or(false)
+    {
+        let _ = tx
+            .send(WSMessage::Error {
+                code: "STATIC_ARCHIVE".to_string(),
+                message: "gzip archives do not support live tail".to_string(),
+            })
+            .await;
+        return;
+    }
+
     let initial_lines = {
         if let Some(entry) = state.line_indices.get(&path_buf) {
             entry.value().total_lines()

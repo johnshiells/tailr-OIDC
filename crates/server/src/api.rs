@@ -53,7 +53,9 @@ struct FileListParams {
 const MAX_LIST_DEPTH: u32 = 4;
 /// Hard cap on total entries returned by a single recursive listing, to bound
 /// latency and payload size on huge directory trees.
-pub(crate) const MAX_LIST_ENTRIES: usize = 5000;
+pub(crate) const MAX_LIST_ENTRIES: usize = 8000;
+/// Max uncompressed lines to scan when taking the tail of a `.gz` archive.
+const GZIP_TAIL_SCAN_LINES: u64 = 2_000_000;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -83,6 +85,8 @@ pub(crate) struct HealthData {
     upgrade_in_progress: bool,
     /// True when the /mcp endpoint is mounted ([mcp] enabled, default true).
     mcp_enabled: bool,
+    /// Multi-host syslog collector UI (Host/IP jump). From config `collector_mode`.
+    collector_mode: bool,
 }
 
 /// Runtime metrics snapshot returned by `GET /api/runtime`.
@@ -285,8 +289,7 @@ async fn read_dir_entries(
 }
 
 /// Boxed-inner form so the async fn can recurse (a recursive async fn needs
-/// indirection to have a finite future size). Mirrors the dir_has_text_files_inner
-/// pattern already used in this file.
+/// indirection to have a finite future size).
 fn read_dir_entries_inner<'a>(
     dir: &'a std::path::Path,
     entries: &'a mut Vec<FileEntry>,
@@ -294,12 +297,19 @@ fn read_dir_entries_inner<'a>(
     total: &'a mut usize,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send + 'a>> {
     Box::pin(async move {
+        // Collect first, then prefer dirs + current logs before rotations/.gz so
+        // the entry cap does not hide live files behind thousands of auth.N.gz.
+        struct Cand {
+            name: String,
+            path: std::path::PathBuf,
+            is_dir: bool,
+            size: u64,
+            modified: Option<String>,
+            historical: bool,
+        }
+        let mut cands: Vec<Cand> = Vec::new();
         let mut read_dir = tokio::fs::read_dir(dir).await?;
         while let Some(entry) = read_dir.next_entry().await? {
-            // Stop if we've hit the global entry cap — protects against huge trees.
-            if *total >= MAX_LIST_ENTRIES {
-                break;
-            }
             let name = entry.file_name().to_string_lossy().to_string();
             if name.starts_with('.') {
                 continue;
@@ -307,14 +317,9 @@ fn read_dir_entries_inner<'a>(
             let metadata = entry.metadata().await.ok();
             let is_dir = metadata.as_ref().map(|m| m.is_dir()).unwrap_or(false);
             let size = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
+            let path = entry.path();
 
-            // Skip dirs with no text files anywhere (prunes barren branches),
-            // and skip non-text files at every level.
-            if is_dir {
-                if !dir_has_text_files(&entry.path()).await {
-                    continue;
-                }
-            } else if !is_text_file(&entry.path(), &name).await {
+            if !is_dir && !is_listable_file(&path, &name).await {
                 continue;
             }
 
@@ -324,11 +329,35 @@ fn read_dir_entries_inner<'a>(
                     let dt: DateTime<Utc> = t.into();
                     dt.to_rfc3339()
                 });
+            let historical = !is_dir && is_historical_name(&name);
+            cands.push(Cand {
+                name,
+                path,
+                is_dir,
+                size,
+                modified,
+                historical,
+            });
+        }
 
-            // Recurse into subdirectories while depth remains, collecting children.
-            let children = if is_dir && remaining_depth > 1 {
+        cands.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.historical.cmp(&b.historical))
+                .then_with(|| match (&b.modified, &a.modified) {
+                    (Some(bm), Some(am)) if a.historical && b.historical => bm.cmp(am),
+                    _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                })
+        });
+
+        for cand in cands {
+            if *total >= MAX_LIST_ENTRIES {
+                break;
+            }
+            let children = if cand.is_dir && remaining_depth > 1 {
                 let mut child_entries = Vec::new();
-                read_dir_entries_inner(&entry.path(), &mut child_entries, remaining_depth - 1, total).await?;
+                read_dir_entries_inner(&cand.path, &mut child_entries, remaining_depth - 1, total)
+                    .await?;
                 child_entries
             } else {
                 Vec::new()
@@ -336,11 +365,11 @@ fn read_dir_entries_inner<'a>(
 
             *total += 1;
             entries.push(FileEntry {
-                name,
-                path: entry.path().to_string_lossy().to_string(),
-                size,
-                modified,
-                is_dir,
+                name: cand.name,
+                path: cand.path.to_string_lossy().to_string(),
+                size: cand.size,
+                modified: cand.modified,
+                is_dir: cand.is_dir,
                 children,
             });
         }
@@ -348,35 +377,35 @@ fn read_dir_entries_inner<'a>(
     })
 }
 
-async fn dir_has_text_files(dir: &std::path::Path) -> bool {
-    dir_has_text_files_inner(dir, 0).await
-}
-
-fn dir_has_text_files_inner(dir: &std::path::Path, depth: u32) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
-    Box::pin(async move {
-        if depth > 2 {
+/// Logrotate / archive naming used for list priority (current before history).
+fn is_historical_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".gz")
+        || lower.ends_with(".bz2")
+        || lower.ends_with(".xz")
+        || lower.ends_with(".bak")
+        || lower.ends_with(".old")
+        || lower.ends_with(".prev")
+        || lower.ends_with(".save")
+    {
+        return true;
+    }
+    // auth.1 / syslog.23 — numbered rotation (not .log)
+    if let Some(dot) = lower.rfind('.') {
+        let ext = &lower[dot + 1..];
+        if !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_digit()) {
             return true;
         }
-        let mut read_dir = match tokio::fs::read_dir(dir).await {
-            Ok(r) => r,
-            Err(_) => return false,
-        };
-        while let Some(entry) = read_dir.next_entry().await.unwrap_or(None) {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') {
-                continue;
-            }
-            let is_dir = entry.metadata().await.map(|m| m.is_dir()).unwrap_or(false);
-            if is_dir {
-                if dir_has_text_files_inner(&entry.path(), depth + 1).await {
-                    return true;
-                }
-            } else if is_text_file(&entry.path(), &name).await {
-                return true;
-            }
-        }
-        false
-    })
+    }
+    false
+}
+
+/// Listable = normal text logs, OR `.gz` archives (viewable via decompress; no live tail).
+async fn is_listable_file(path: &std::path::Path, name: &str) -> bool {
+    if name.to_ascii_lowercase().ends_with(".gz") {
+        return true;
+    }
+    is_text_file(path, name).await
 }
 
 pub(crate) async fn is_text_file(path: &std::path::Path, _name: &str) -> bool {
@@ -435,6 +464,15 @@ async fn is_likely_text(path: &std::path::Path) -> bool {
 /// tokio future）。判断逻辑逐字节一致：扩展名表 + 头 512 字节 null 嗅探。
 pub(crate) fn is_text_file_blocking(path: &std::path::Path) -> bool {
     use std::io::Read;
+    // Match listable policy: `.gz` archives are openable via decompress.
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("gz"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         // 复用 is_text_file 内的两张表：这里做一次轻量委托 —— 扩展名命中
         // 文本/二进制表可直接判定，否则嗅探。为避免复制表，直接内联嗅探。
@@ -484,6 +522,30 @@ async fn file_tail(
 
     let lines = params.lines.unwrap_or(200).min(5000) as usize;
 
+    // Gzip archives: stream-decompress last N lines (no mmap / no live tail).
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("gz"))
+        .unwrap_or(false)
+    {
+        let detector = state.level_detector.load_full();
+        let tz = Arc::clone(&state.log_timezone);
+        let p = path.clone();
+        let entries_result = tokio::task::spawn_blocking(move || {
+            gzip_tail_entries(&p, lines, detector.as_ref(), tz.as_ref())
+        })
+        .await;
+        let (entries, total_lines) = match entries_result {
+            Ok(Ok(v)) => v,
+            _ => (Vec::new(), 0),
+        };
+        return Ok(Json(ApiSuccess::ok(FileTailData {
+            entries,
+            total_lines,
+        })));
+    }
+
     let tail = {
         let p = path.clone();
         match tokio::task::spawn_blocking(move || LineIndex::tail_start(&p, lines)).await {
@@ -522,6 +584,61 @@ async fn file_tail(
     })))
 }
 
+/// Decompress a `.gz` log and return the last `want` non-empty lines.
+/// Scans at most `GZIP_TAIL_SCAN_LINES` uncompressed lines to bound CPU/memory.
+fn gzip_tail_entries(
+    path: &std::path::Path,
+    want: usize,
+    detector: &LevelDetector,
+    log_timezone: &LogTimezone,
+) -> std::io::Result<(Vec<LogEntry>, u64)> {
+    use flate2::read::GzDecoder;
+    use std::collections::VecDeque;
+    use std::io::{BufRead, BufReader};
+
+    let file = std::fs::File::open(path)?;
+    let decoder = GzDecoder::new(file);
+    let reader = BufReader::new(decoder);
+
+    let mut ring: VecDeque<String> = VecDeque::with_capacity(want.max(1));
+    let mut total: u64 = 0;
+    let mut scanned: u64 = 0;
+
+    for line_res in reader.lines() {
+        let line = line_res?;
+        scanned += 1;
+        if scanned > GZIP_TAIL_SCAN_LINES {
+            break;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        total += 1;
+        if ring.len() == want {
+            ring.pop_front();
+        }
+        ring.push_back(line);
+    }
+
+    let start_line = total.saturating_sub(ring.len() as u64);
+    let mut entries = Vec::with_capacity(ring.len());
+    let mut line_num = start_line;
+    for raw in ring {
+        let level = detector.detect(&raw);
+        let (timestamp, raw_timestamp) = try_parse_timestamp(&raw, log_timezone);
+        entries.push(LogEntry {
+            line_num,
+            raw,
+            level,
+            timestamp,
+            raw_timestamp,
+            fields: None,
+        });
+        line_num += 1;
+    }
+    Ok((entries, total))
+}
+
 /// Server health check (read-only, exempt from rate limiting).
 #[utoipa::path(
     get,
@@ -540,6 +657,7 @@ async fn health(
         uptime_seconds: state.start_time.elapsed().as_secs(),
         upgrade_in_progress: state.upgrade_service.is_upgrade_in_progress(),
         mcp_enabled: state.mcp_enabled,
+        collector_mode: state.collector_mode,
     }))
 }
 

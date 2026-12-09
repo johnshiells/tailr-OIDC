@@ -1,7 +1,7 @@
 # Debian 13 — nginx + SSL + tailr (OIDC)
 
 Deploy **tailr-OIDC** behind **nginx** with a **wildcard TLS cert**.  
-tailr listens on **127.0.0.1:7700**; nginx terminates **HTTPS on 443**.
+tailr must bind **`127.0.0.1:7700` only** (never `0.0.0.0`) so the UI/API are not reachable except through nginx TLS. nginx terminates **HTTPS on 443** and reverse-proxies to that loopback port.
 
 Replace placeholders:
 
@@ -65,6 +65,10 @@ log = [
 bind = "127.0.0.1:7700"
 token = ""
 log_timezone = "local"
+# Multi-host /srv/syslog/<IP>/… tree:
+# true  = Host/IP jump sidebar + remember last expanded host
+# false = hide those (single-host / flat logs). Path filter, .gz, history stay on.
+collector_mode = true
 
 [mcp]
 enabled = false
@@ -115,12 +119,14 @@ ProtectSystem=strict
 ProtectHome=true
 ReadOnlyPaths=/srv/syslog
 PrivateTmp=true
+LimitNOFILE=65535
 
 [Install]
 WantedBy=multi-user.target
 EOF
 
 # Adjust ReadOnlyPaths= to your LOG_DIR if different
+# LimitNOFILE=65535 — large /srv/syslog trees open many dirs/files while listing
 
 sudo systemctl daemon-reload
 sudo systemctl enable --now tailr
@@ -225,7 +231,7 @@ Confirm nginx listens on all interfaces:
 ```bash
 ss -lntp | grep -E ':443|:7700'
 # 443 → 0.0.0.0:443 or *:443
-# 7700 → 127.0.0.1:7700 (preferred) or 0.0.0.0:7700
+# 7700 → must be 127.0.0.1:7700 only (do not bind 0.0.0.0:7700)
 ```
 
 ---

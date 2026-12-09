@@ -49,10 +49,11 @@ const HISTORICAL_PATTERNS: RegExp[] = [
   /[-_.]\d{8}[._]/,
   /[-_.]\d{4}-\d{2}-\d{2}[._]/,
   /\.(bak|old|prev|save)$/,
+  /\.(gz|bz2|xz)$/i,
 ]
 
 /** 明确的旧文件后缀标记 —— 无论日期如何都视为历史文件。 */
-const OLD_FILE_MARKER: RegExp = /\.(bak|old|prev|save)$/
+const OLD_FILE_MARKER: RegExp = /\.(bak|old|prev|save|gz|bz2|xz)$/i
 
 /**
  * 从文件名提取日期命名中的日期（YYYYMMDD 紧凑 / YYYY-MM-DD ISO）。

@@ -6,6 +6,8 @@ const token = ref(localStorage.getItem(TOKEN_KEY) || '')
 const oidcEnabled = ref(false)
 const oidcUser = ref<{ username: string; name: string; email: string; groups: string[] } | null>(null)
 const authReady = ref(false)
+/** Multi-host syslog collector UI (Host/IP jump). From server config. */
+const collectorMode = ref(false)
 
 export type AuthStatus = {
   oidc: boolean
@@ -13,6 +15,7 @@ export type AuthStatus = {
   user?: { username: string; name: string; email: string; groups: string[] }
   login_url: string
   logout_url: string
+  collector_mode?: boolean
 }
 
 export function useAuth() {
@@ -47,6 +50,7 @@ export function useAuth() {
       }
       const data = (await res.json()) as AuthStatus
       oidcEnabled.value = !!data.oidc
+      collectorMode.value = !!data.collector_mode
       if (data.oidc && data.authenticated && data.user) {
         oidcUser.value = data.user
       } else if (data.oidc) {
@@ -79,6 +83,7 @@ export function useAuth() {
     oidcEnabled: readonly(oidcEnabled),
     oidcUser: readonly(oidcUser),
     authReady: readonly(authReady),
+    collectorMode: readonly(collectorMode),
     getToken,
     saveToken,
     handleAuthError,

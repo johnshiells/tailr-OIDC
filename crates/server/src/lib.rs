@@ -53,6 +53,8 @@ pub struct AppState {
     pub oidc: Option<Arc<oidc::OidcState>>,
     /// `[mcp] enabled`（/mcp 是否挂载）。
     pub mcp_enabled: bool,
+    /// Multi-host collector UI (Host/IP jump). From config `collector_mode`.
+    pub collector_mode: bool,
     pub allowed_dirs: Vec<PathBuf>,
     pub log_timezone: Arc<LogTimezone>,
     pub upgrade_service: Arc<upgrade::UpgradeService>,
@@ -164,6 +166,7 @@ pub fn app(
     limits: LimitsConfig,
     mcp: tailr_core::config::McpConfig,
     oidc_cfg: OidcConfig,
+    collector_mode: bool,
 ) -> Router {
     let level_detector = LevelDetector::from_config(&level_config);
     let level_detector_arc = Arc::new(ArcSwap::from_pointee(level_detector));
@@ -234,10 +237,14 @@ pub fn app(
             redirect_uri = %oidc_cfg.redirect_uri,
             "OIDC auth enabled"
         );
-        Some(Arc::new(oidc::OidcState::new(oidc_cfg)))
+        Some(Arc::new(oidc::OidcState::new(oidc_cfg, collector_mode)))
     } else {
         None
     };
+
+    if collector_mode {
+        tracing::info!("collector_mode enabled (Host/IP jump UI)");
+    }
 
     let state = Arc::new(AppState {
         watcher: Arc::new(Mutex::new(watcher)),
@@ -254,6 +261,7 @@ pub fn app(
         token,
         oidc: oidc.clone(),
         mcp_enabled: mcp.enabled,
+        collector_mode,
         allowed_dirs,
         log_timezone: log_timezone_arc,
         upgrade_service: upgrade::shared_service(),
@@ -362,7 +370,7 @@ pub fn app(
     let auth_router = if let Some(oidc) = oidc {
         oidc::routes(oidc)
     } else {
-        oidc::status_only_routes()
+        oidc::status_only_routes(collector_mode)
     };
 
     // Compression is opt-in (default off). Only mount the layer when the user

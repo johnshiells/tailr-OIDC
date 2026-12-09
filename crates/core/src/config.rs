@@ -87,6 +87,12 @@ log_timezone = "local"
 # Defaults to the system hostname.
 # host_name = "web1-prod"
 
+# Multi-host syslog collector UI (default false).
+# When true, the sidebar shows Host/IP jump and restores the last expanded
+# host folder. Use on a central collector with many IP dirs under one log root.
+# Single-host / flat log installs should leave this false.
+# collector_mode = false
+
 # OpenID Connect (optional). When enabled, browser users must sign in via
 # your IdP authorize page; Bearer token (above) remains available for
 # machine/MCP clients if set.
@@ -123,6 +129,9 @@ pub struct Config {
     pub mcp: McpConfig,
     /// OpenID Connect settings ([oidc] section).
     pub oidc: OidcConfig,
+    /// Multi-host syslog collector UI (Host/IP jump + remember last host).
+    /// Default false for single-host / flat log installs.
+    pub collector_mode: bool,
 }
 
 /// OpenID Connect settings.
@@ -234,6 +243,7 @@ impl Default for Config {
             limits: LimitsConfig::default(),
             mcp: McpConfig::default(),
             oidc: OidcConfig::default(),
+            collector_mode: false,
         }
     }
 }

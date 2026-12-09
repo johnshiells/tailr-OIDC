@@ -117,7 +117,7 @@
   },
   "fileBrowser": {
     "files": "Files",
-    "filterFiles": "Filter files…",
+    "filterFiles": "Filter files / host IP…",
     "refresh": "Refresh",
     "collapse": "Collapse",
     "loading": "Loading…",
@@ -135,7 +135,13 @@
     "hourAgo": "hour ago",
     "yesterday": "yesterday",
     "daysAgo": "days ago",
-    "emptyDir": "(empty)"
+    "emptyDir": "(empty)",
+    "historyHidden": "History off — {n} rotated files hidden",
+    "historyHiddenShort": "History off — rotated files hidden",
+    "jumpHost": "Jump to host",
+    "jumpHostPlaceholder": "Host / IP…",
+    "jumpHostMissing": "No matching host folder",
+    "compressedHint": "Compressed archive (no live tail)"
   },
   "selection": {
     "copy": "Copy",

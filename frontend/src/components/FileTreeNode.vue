@@ -33,6 +33,24 @@ const displayLabel = computed(() =>
   showFullPath.value ? props.node.path : props.node.name
 )
 
+/** Show mtime under rotated / compressed names (.N, .gz, .bak, …). */
+const mtimeLabel = computed(() => {
+  if (props.node.isDir || !props.node.modified) return ''
+  const n = props.node.name
+  if (!/(\.\d+|\.gz|\.bz2|\.xz|\.bak|\.old|\.prev|\.save)$/i.test(n)) return ''
+  const d = new Date(props.node.modified)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+})
+
+const emptyChildMessage = computed(() => {
+  const hidden = props.node.hiddenHistorical ?? 0
+  if (hidden > 0) {
+    return t('fileBrowser.historyHidden', { n: hidden })
+  }
+  return t('fileBrowser.emptyDir')
+})
+
 function onSelect(): void {
   if (props.node.isDir) {
     emit('toggle', props.node)
@@ -62,9 +80,10 @@ function formatSize(bytes: number): string {
         'is-dir': node.isDir,
         'is-selected': !node.isDir && selectedFile === node.path,
         'is-path-mode': showFullPath,
+        'has-mtime': !!mtimeLabel,
       }"
       :style="{ paddingLeft: 8 + level * 16 + 'px' }"
-      :title="node.path"
+      :title="node.path.toLowerCase().endsWith('.gz') ? t('fileBrowser.compressedHint') : node.path"
       @click="onSelect"
     >
       <!-- Indentation guide lines: one vertical line per ancestor level -->
@@ -83,7 +102,10 @@ function formatSize(bytes: number): string {
         <Folder v-else :size="14" :stroke-width="2" />
       </div>
       <div class="file-meta">
-        <div class="file-name">{{ displayLabel }}</div>
+        <div class="file-name-col">
+          <div class="file-name">{{ displayLabel }}</div>
+          <div v-if="mtimeLabel" class="file-mtime">{{ mtimeLabel }}</div>
+        </div>
         <span v-if="!node.isDir && node.size != null" class="file-size">{{ formatSize(node.size) }}</span>
       </div>
       <button class="copy-path-btn" @click="copyPath($event)" :title="t('fileBrowser.copyPath')">
@@ -95,7 +117,7 @@ function formatSize(bytes: number): string {
     <!-- Expanded directory: render children recursively -->
     <template v-if="node.isDir && node.expanded">
       <div v-if="node.loading" class="file-empty-child">{{ t('fileBrowser.loading') }}</div>
-      <div v-else-if="node.children.length === 0" class="file-empty-child">{{ t('fileBrowser.emptyDir') }}</div>
+      <div v-else-if="node.children.length === 0" class="file-empty-child">{{ emptyChildMessage }}</div>
       <template v-else>
         <FileTreeNode
           v-for="child in node.children"
@@ -126,6 +148,12 @@ function formatSize(bytes: number): string {
   user-select: none;
   position: relative;
   height: 40px;
+}
+
+.file-item.has-mtime {
+  height: auto;
+  min-height: 40px;
+  align-items: flex-start;
 }
 
 /* Indentation guide lines — a vertical line at each 16px indent step.
@@ -253,6 +281,14 @@ function formatSize(bytes: number): string {
   gap: 8px;
 }
 
+.file-name-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
 .file-name {
   flex: 1;
   min-width: 0;
@@ -262,6 +298,15 @@ function formatSize(bytes: number): string {
   overflow: hidden;
   text-overflow: ellipsis;
   line-height: 1.4;
+}
+
+.file-mtime {
+  font-size: 11px;
+  color: var(--text-3);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .file-size {

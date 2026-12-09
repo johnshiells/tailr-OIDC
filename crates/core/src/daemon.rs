@@ -381,6 +381,7 @@ RestartSec=5
 User={user}
 Group={group}
 WorkingDirectory={data_dir}
+LimitNOFILE=65535
 
 [Install]
 WantedBy=multi-user.target
